@@ -401,3 +401,68 @@ def test_title_page_toc_tables_and_code_still_render_next_to_new_features(make):
     for needle in ("First Chapter", "Second Chapter", "A subsection", "a definition box", "alpha", "return", "Closing words", "a ≤ b"):
         assert needle in body, needle
     assert len(_box_rects(out)) == 1
+
+
+# ---------------------------------------------------------------- PDF outline and bold author
+def test_pdf_has_an_outline_matching_the_headings(make):
+    fitz = pytest.importorskip("pymupdf")
+    r, out = make("# T\n\n# One\n\ntext\n\n## Inner\n\ntext\n\n# Two\n\ntext\n")
+    assert r.returncode == 0, r.stderr
+    toc = [(lvl, title) for lvl, title, _ in fitz.open(out).get_toc()]
+    assert toc == [(1, "One"), (2, "Inner"), (1, "Two")]
+
+
+def test_author_is_bold_only_when_asked(make):
+    fitz = pytest.importorskip("pymupdf")
+
+    def author_font(*flags):
+        r, out = make("---\ntitle: T\nauthor: Jane Doe\n---\n\n## One\n\ntext\n", *flags)
+        assert r.returncode == 0, r.stderr
+        spans = [s for b in fitz.open(out)[0].get_text("dict")["blocks"] if "lines" in b
+                 for l in b["lines"] for s in l["spans"] if "Jane Doe" in s["text"]]
+        return spans[0]["font"]
+
+    assert "Bold" not in author_font()
+    assert "Bold" in author_font("--author-bold")
+
+
+def test_table_columns_follow_content_width(make):
+    fitz = pytest.importorskip("pymupdf")
+    long = "a long description that keeps going for many words to fill the row " * 2
+    r, out = make(f"## T\n\n| Key | Description |\n|---|---|\n| a | {long} |\n| b | {long} |\n", "--no-toc")
+    assert r.returncode == 0, r.stderr
+    page = fitz.open(out)[-1]
+    x_key = page.search_for("Key")[0].x0
+    x_desc = page.search_for("Description")[0].x0
+    assert x_desc - x_key < page.rect.width * 0.35   # the short column is narrower than half the table
+
+
+def test_table_section_rows_and_repeated_header(make):
+    fitz = pytest.importorskip("pymupdf")
+    body = "".join(f"| **Section {s}** | | |\n" + "".join(f"| row {s}-{i} | 1 | 2 |\n" for i in range(12)) for s in range(4))
+    r, out = make(f"## T\n\n| Measure | ColA | ColB |\n|---|---|---|\n{body}", "--no-toc")
+    assert r.returncode == 0, r.stderr
+    doc = fitz.open(out)
+    pages = [p for p in doc if "Section" in p.get_text()]
+    assert len(pages) >= 2                                   # the table runs over a page break
+    assert all("ColA" in p.get_text() for p in pages)        # the header row is repeated on every page
+    text = "".join(p.get_text() for p in pages)
+    assert "**" not in text and "Section 3" in text          # section bars show their label without markdown
+    for p in pages:                                          # a section bar is never the last line on a page
+        lines = [l for l in p.get_text().splitlines() if l.strip() and not l.startswith("Page")]
+        assert not lines[-1].startswith("Section")
+
+
+def test_table_merged_first_column(make):
+    fitz = pytest.importorskip("pymupdf")
+    body = "".join(f"| Group {g} | first | 1 |\n| | second | 2 |\n" for g in range(30))
+    r, out = make(f"## T\n\n| Inputs | Measure | Value |\n|---|---|---|\n{body}", "--no-toc")
+    assert r.returncode == 0, r.stderr
+    doc = fitz.open(out)
+    for p in doc:
+        text = p.get_text()
+        if "Group" not in text:
+            continue
+        assert "Inputs" in text                                # header repeated after a break
+        # a group never splits: every page holds as many 'second' rows as group labels
+        assert text.count("second") == text.count("Group ")

@@ -651,6 +651,14 @@ def parse_markdown(text):
                 "headers": [prepare_markdown_text(h) for h in headers],
                 "rows": rows,
             })
+            # An italic line right after the table (blank lines allowed) is its caption
+            j = i
+            while j < n and not lines[j].strip():
+                j += 1
+            cap_m = CAPTION_RE.match(lines[j].strip()) if j < n else None
+            if cap_m:
+                blocks[-1]["caption"] = prepare_markdown_text(cap_m.group(1))
+                i = j + 1
             continue
 
         # Bullet list
@@ -1067,7 +1075,7 @@ def make_pdf_class(accent, dark=False):
                 self.ln(1)
 
             if author:
-                self.set_font("DejaVu", size=12)
+                self.set_font("DejaVu", style="B" if self.meta.get("author_bold") else "", size=12)
                 self.set_text_color(*c_text)
                 self.ln(3)
                 self.multi_cell(CONTENT_W, 7, author, align=align,
@@ -1231,6 +1239,7 @@ def make_pdf_class(accent, dark=False):
                 self.add_page()
 
             self._toc_entries.append((1, text, self.page))
+            self.start_section(text, level=0)  # PDF outline, shown in the viewer's sidebar
 
             text_w = CONTENT_W - 7
             line_h = 7
@@ -1267,11 +1276,12 @@ def make_pdf_class(accent, dark=False):
             wrapped = self.multi_cell(
                 CONTENT_W, line_h, text, markdown=True,
                 dry_run=True, output="LINES")
-            needed_h = len(wrapped) * line_h + 12
+            needed_h = len(wrapped) * line_h + 30   # room for a subheading or a few lines of text below it
             if self.get_y() + needed_h > self.h - self.b_margin:
                 self.add_page()
 
             self._toc_entries.append((2, text, self.page))
+            self.start_section(text, level=1)
 
             self.set_text_color(*accent)
             self.multi_cell(CONTENT_W, line_h, text, markdown=True,
@@ -1286,6 +1296,7 @@ def make_pdf_class(accent, dark=False):
                 self.ln(4)
             if self.get_y() > self.h - self.b_margin - 30:
                 self.add_page()   # don't strand a heading at the bottom of a page
+            self.start_section(text, level=2)
             self.set_font("DejaVu", style="B", size=12)
             self.set_text_color(*c_h2)
             self.multi_cell(CONTENT_W, 7, text, markdown=True,
@@ -1384,61 +1395,144 @@ def make_pdf_class(accent, dark=False):
             self.set_xy(x, y + pad + len(lines) * line_h)
             self.ln(4)
 
-        def render_table(self, headers, rows):
+        def render_caption(self, caption):
+            """Figure and table captions: small, italic, centred, with clear space before the next paragraph."""
+            self.set_font("DejaVu", style="I", size=8.5)
+            self.set_text_color(*c_muted)
+            self.multi_cell(CONTENT_W, 4.2, caption, markdown=True, align="C",
+                            new_x=XPos.LEFT, new_y=YPos.NEXT)
+            self.set_text_color(*c_text)
+
+        def render_table(self, headers, rows, caption=None):
             self.ln(2)
             n_cols = len(headers)
-            col_w  = [CONTENT_W / n_cols] * n_cols
+            # widths follow content: a column of short labels should not take as much room as one of sentences
+            # a row with only its first cell filled is a section heading (drawn as a dark bar, ignored for widths)
+            is_section = lambda r: n_cols > 1 and str(r[0]).strip() != "" and all(str(c).strip() == "" for c in list(r)[1:])
+            # a row with an empty first cell continues the group above: the first cell is merged over the group
+            is_cont = lambda r: n_cols > 1 and str(r[0]).strip() == "" and any(str(c).strip() != "" for c in list(r)[1:])
+            longest = [max([len(str(headers[j]))] + [len(str(r[j])) for r in rows if j < len(r) and not is_section(r)])
+                       for j in range(n_cols)]
+            weight = [min(60, max(12, n)) for n in longest]
+            col_w  = [CONTENT_W * w / sum(weight) for w in weight]
 
             self.set_font("DejaVu", style="B", size=9)
             header_lines = max(
-                len(self.multi_cell(col_w[j], 5, headers[j], markdown=True,
+                len(self.multi_cell(col_w[j] - 2, 5, headers[j], markdown=True,
                                     dry_run=True, output="LINES"))
                 for j in range(n_cols)
             )
             header_h = max(6, header_lines * 5 + 2)
 
-            self.set_text_color(255, 255, 255)
-            y0 = self.get_y()
-            x0 = MARGIN
-            for j, h in enumerate(headers):
-                self.set_fill_color(*c_table_head_bg)
-                self.set_draw_color(*c_rule)
-                self.rect(x0, y0, col_w[j], header_h, style="FD")
-                self.set_xy(x0 + 1, y0 + 1)
-                self.multi_cell(col_w[j] - 2, 5, h, markdown=True,
-                                new_x=XPos.LEFT, new_y=YPos.NEXT)
-                x0 += col_w[j]
-            self.set_y(y0 + header_h)
+            # keep the header with the first row: never leave it alone at the bottom of a page
+            if rows:
+                self.set_font("DejaVu", size=9)
+                first = list(rows[0]) + [""] * (n_cols - len(rows[0]))
+                first_h = max(len(self.multi_cell(col_w[j] - 4, 5, first[j], markdown=True,
+                                                  dry_run=True, output="LINES")) for j in range(n_cols)) * 5 + 4
+                # split a table only where at least 2 rows stay on each side of the break
+                row_hs = [max(len(self.multi_cell(col_w[j] - 4, 5, (list(r) + [""] * n_cols)[j], markdown=True,
+                                                  dry_run=True, output="LINES")) for j in range(n_cols)) * 5 + 4
+                          for r in rows]
+                row_hs = [7 if is_section(r) else h for r, h in zip(rows, row_hs)]
+                # a section (its dark bar and the rows up to the next bar) is never split
+                sec_end = [next((m for m in range(k + 1, len(rows)) if is_section(rows[m])), len(rows))
+                           for k in range(len(rows))]
+                grp_end = [next((m for m in range(k + 1, len(rows)) if not is_cont(rows[m])), len(rows))
+                           for k in range(len(rows))]
+                room, fit = self.h - self.b_margin - self.get_y() - header_h, 0
+                while fit < len(rows) and room >= row_hs[fit]:
+                    room -= row_hs[fit]; fit += 1
+                block0 = sec_end[0] if is_section(rows[0]) else (grp_end[0] if grp_end[0] > 1 else 0)
+                if block0:
+                    if fit < block0:
+                        self.add_page()
+                elif fit < len(rows) and (fit < min(2, len(rows)) or len(rows) - fit < 2):
+                    self.add_page()
+                self.set_font("DejaVu", style="B", size=9)
+
+            def draw_header():
+                self.set_font("DejaVu", style="B", size=9)
+                self.set_text_color(255, 255, 255)
+                y0 = self.get_y()
+                x0 = MARGIN
+                for j, h in enumerate(headers):
+                    self.set_fill_color(*c_table_head_bg)
+                    self.set_draw_color(*c_rule)
+                    self.rect(x0, y0, col_w[j], header_h, style="FD")
+                    self.set_xy(x0 + 1, y0 + 1)
+                    self.multi_cell(col_w[j] - 2, 5, h, markdown=True,
+                                    new_x=XPos.LEFT, new_y=YPos.NEXT)
+                    x0 += col_w[j]
+                self.set_y(y0 + header_h)
+                self.set_font("DejaVu", size=9)
+                self.set_text_color(*c_text)
+
+            def break_page():
+                # a table that continues on the next page repeats its header row
+                self.add_page()
+                draw_header()
+
+            draw_header()
 
             self.set_font("DejaVu", size=9)
             self.set_text_color(*c_text)
             fill = False
-            for row in rows:
+            for k, row in enumerate(rows):
                 cells = list(row) + [""] * (n_cols - len(row))
+                if is_section(cells):
+                    # section row: a dark bar like the header, spanning the table, kept with its rows
+                    if self.get_y() + sum(row_hs[k:sec_end[k]]) > self.h - self.b_margin:
+                        break_page()
+                    y0 = self.get_y()
+                    self.set_fill_color(*c_table_head_bg); self.set_draw_color(*c_rule)
+                    self.rect(MARGIN, y0, sum(col_w), 7, style="FD")
+                    self.set_font("DejaVu", style="B", size=9); self.set_text_color(255, 255, 255)
+                    self.set_xy(MARGIN + 1, y0 + 1)
+                    self.cell(sum(col_w) - 2, 5, cells[0].strip().strip("*"))
+                    self.set_font("DejaVu", size=9); self.set_text_color(*c_text)
+                    self.set_y(y0 + 7)
+                    fill = False
+                    continue
+                # measure at the width the cell is drawn at (col_w - 4), or wrapped text is clipped
                 max_lines = max(
-                    len(self.multi_cell(col_w[j], 5, cells[j], markdown=True,
+                    len(self.multi_cell(col_w[j] - 4, 5, cells[j], markdown=True,
                                         dry_run=True, output="LINES"))
                     for j in range(n_cols)
                 )
                 row_h = max_lines * 5 + 4
 
-                if self.get_y() + row_h > self.h - self.b_margin:
-                    self.add_page()
+                need = sum(row_hs[k:grp_end[k]]) if not is_cont(cells) else row_h  # keep a merged group together
+                if self.get_y() + need > self.h - self.b_margin:
+                    break_page()
 
                 y0 = self.get_y()
                 x0 = MARGIN
                 for j in range(n_cols):
+                    if j == 0 and is_cont(cells):
+                        x0 += col_w[0]
+                        continue
                     bg = c_row_alt if fill else c_row_base
                     self.set_fill_color(*bg)
                     self.set_draw_color(*c_rule)
-                    self.rect(x0, y0, col_w[j], row_h, style="FD")
+                    if j == 0 and grp_end[k] > k + 1:
+                        self.set_fill_color(*c_row_base)
+                        self.rect(x0, y0, col_w[j], sum(row_hs[k:grp_end[k]]), style="FD")
+                    else:
+                        self.rect(x0, y0, col_w[j], row_h, style="FD")
                     self.set_xy(x0 + 2, y0 + 2)
                     self.multi_cell(col_w[j] - 4, 5, cells[j], markdown=True,
                                     new_x=XPos.LEFT, new_y=YPos.NEXT)
                     x0 += col_w[j]
                 self.set_y(y0 + row_h)
                 fill = not fill
-            self.ln(3)
+            self.set_x(MARGIN)
+            if caption:
+                self.ln(2)
+                self.render_caption(caption)
+                self.ln(5)
+            else:
+                self.ln(3)
 
         def render_image(self, path, alt="", caption=None):
             from PIL import Image as _I
@@ -1494,11 +1588,10 @@ def make_pdf_class(accent, dark=False):
             self.set_y(y + dh + 2)
             self.set_x(MARGIN)
             if caption:
-                self.set_font("DejaVu", style="I", size=8.5)
-                self.set_text_color(*c_muted)
-                self.multi_cell(CONTENT_W, 4.2, caption, markdown=True, align="C",
-                                new_x=XPos.LEFT, new_y=YPos.NEXT)
-            self.ln(2)
+                self.render_caption(caption)
+                self.ln(5)
+            else:
+                self.ln(2)
 
         def render_quote(self, paras):
             """Definition box: one bordered, lightly shaded box per blockquote."""
@@ -1592,7 +1685,7 @@ def make_pdf_class(accent, dark=False):
                 elif btype == "code":
                     self.render_code(block["text"], block.get("lang", ""))
                 elif btype == "table":
-                    self.render_table(block["headers"], block["rows"])
+                    self.render_table(block["headers"], block["rows"], block.get("caption"))
                 elif btype == "image":
                     self.render_image(block["path"], block.get("alt", ""),
                                       block.get("caption"))
@@ -1654,6 +1747,10 @@ def parse_args():
                         help="Omit the running header (and its reserved space)")
     parser.add_argument("--author", default=None,
                         help="Author name(s) shown on the cover page")
+    parser.add_argument("--no-toc", action="store_true", default=False,
+                        help="Omit the Table of Contents page (also frontmatter `toc: false`)")
+    parser.add_argument("--author-bold", action="store_true", default=False,
+                        help="Print the author line in bold (also frontmatter `author_bold: true`)")
     parser.add_argument("--cover", default=None, choices=["center", "left"],
                         help="Cover layout: title centered (default) or "
                              "left-justified (both vertically centered)")
@@ -1713,6 +1810,10 @@ def main():
         ),
         "vendor": args.vendor or frontmatter.get("vendor", ""),
         "author": args.author or frontmatter.get("author", ""),
+        "toc": not (args.no_toc
+                    or str(frontmatter.get("toc", "true")).strip().lower() in ("false", "no", "off", "0", "none")),
+        "author_bold": args.author_bold
+        or str(frontmatter.get("author_bold", "false")).strip().lower() in ("true", "yes", "on", "1"),
         "cover": (args.cover or frontmatter.get("cover") or "center").strip().lower(),
     }
 
@@ -1760,10 +1861,14 @@ def main():
     PDFClass = make_pdf_class(accent, dark)
     pdf = PDFClass(meta)
     pdf.title_page(logos)
-    # The Table of Contents always gets its own page (page 2), back-filled
-    # by write_toc() once real page numbers are known.
-    pdf.add_page()
-    pdf._toc_y = pdf.get_y()
+    # The Table of Contents gets its own page (page 2), back-filled by
+    # write_toc() once real page numbers are known. `toc: false` / --no-toc
+    # skips it; the PDF outline still lists every heading in the viewer.
+    if meta["toc"]:
+        pdf.add_page()
+        pdf._toc_y = pdf.get_y()
+    else:
+        pdf._toc_y = None
     pdf.add_page()
     pdf.render(blocks)
     pdf.write_toc()
