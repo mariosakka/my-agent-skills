@@ -40,6 +40,8 @@ Options:
   Pillow can open) on the title page. Repeat the flag for several
   logos, drawn side by side in one row (also settable via frontmatter
   `logo: a.png, b.png`, paths relative to the `.md` file).
+- `--author-bold` — print the author line on the cover in bold.
+- `--no-toc` — omit the Table of Contents page (the PDF outline in the viewer's sidebar still lists the headings).
 - `--title`, `--subtitle`, `--version`, `--vendor`, `--author` —
   override the corresponding frontmatter values (see below); CLI flags
   win.
@@ -86,6 +88,8 @@ All keys are optional and fall back sensibly:
   title page footer if not set).
 - `author` — author name(s), shown on the cover under the subtitle
   (e.g. `author: Jane Doe, John Smith`). Omitted if not set.
+- `author_bold` — `true` prints the author line in bold; see `--author-bold`.
+- `toc` — `false` omits the Table of Contents page; see `--no-toc`.
 - `cover` — `center` (default) or `left`; see `--cover` above.
 - `header` — `false` omits the running header; see `--no-header`.
 - `justify` — `true` justifies body text, headings and table cells; the
@@ -105,7 +109,7 @@ Body Markdown, and how each element renders:
 | `- item` / `* item`                | Bullet list (•). |
 | `1. item`                          | Numbered list. |
 | ```` ```lang ... ``` ````          | Shaded, bordered monospace code block; the language tag (if present) is printed as a small italic label above the block, and drives real Pygments syntax highlighting — see below. |
-| `\| a \| b \|` with a `---` separator row | Bordered table, bold header row, zebra-striped body rows, word-wrapped cells, equal column widths. |
+| `\| a \| b \|` with a `---` separator row | Bordered table, bold header row, zebra-striped body rows, word-wrapped cells, column widths that follow the content. A row with only its first cell filled is drawn as a dark section bar; a row with an empty first cell continues the group above, whose first cell is merged over it. Sections and merged groups never split across pages, and a table that continues on the next page repeats its header row. |
 | `---` / `***` / `___` on its own line | Vertical spacer (not a page break). |
 | `<br>` on its own line | One explicit blank body line (5.5mm). Stack several for more space. The renderer adds no gaps of its own at the top of a page, so use this when you want extra space. |
 | `<!-- pagebreak -->` on its own line | Start a new page (no-op if already at the top of one). |
